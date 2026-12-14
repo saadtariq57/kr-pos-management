@@ -1,33 +1,21 @@
-# Build stage
+# Gyrus runtime: next-socketio
 FROM node:22-bookworm-slim AS builder
 WORKDIR /app
-
-# Install dependencies first (better layer caching)
 COPY package*.json ./
 RUN npm ci
-
-# Copy source and build
 COPY . .
-RUN npm run build
-
-# Runtime stage
-FROM node:22-bookworm-slim AS runner
+ARG NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY
+RUN NEXT_PUBLIC_WEBSOCKET_URL=/ npm run build && mkdir -p public
+FROM node:22-bookworm-slim
 WORKDIR /app
-
 ENV NODE_ENV=production
-
-# Copy package files and install production deps only
 COPY package*.json ./
 RUN npm ci --omit=dev
-
-# Copy built application from builder
-COPY --from=builder /app/.next ./.next
+COPY --from=builder --chown=node:node /app/.next ./.next
 COPY --from=builder /app/public ./public
-COPY --from=builder /app/next.config.mjs ./next.config.mjs
+COPY --from=builder /app/next.config.* ./
 COPY --from=builder /app/src ./src
-
-# Expose ports (Next.js default 3000, WebSocket server likely 3001)
-EXPOSE 3000 3001
-
-# Start both Next.js and WebSocket server via npm start (uses ecosystem.config.cjs with PM2)
-CMD ["npm", "run", "start"]
+COPY --from=builder /app/websocket ./websocket
+USER node
+EXPOSE 3000 3002
+CMD ["node", "node_modules/next/dist/bin/next", "start"]
