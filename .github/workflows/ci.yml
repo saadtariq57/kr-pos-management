@@ -1,0 +1,126 @@
+name: CI
+'on':
+  push:
+    branches:
+    - main
+  pull_request:
+    branches:
+    - main
+permissions:
+  contents: read
+jobs:
+  lint-and-typecheck:
+    name: Lint & TypeCheck
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+    - name: Setup Node.js
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: '22'
+        cache: npm
+    - name: Install dependencies
+      run: npm ci
+    - name: Run lint
+      run: npm run lint
+      continue-on-error: true
+    - name: TypeScript type check
+      run: npx tsc --noEmit
+      continue-on-error: true
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: lint-and-typecheck
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+    - name: Setup Node.js
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: '22'
+        cache: npm
+    - name: Install dependencies
+      run: npm ci
+    - name: Build application
+      run: npm run build
+      env:
+        MONGODB_URI: mongodb://localhost:27017/test
+        JWT_SECRET: test-secret
+        APP_URL: http://localhost:3000
+        NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: pk_test_dummy
+        STRIPE_SECRET_KEY: sk_test_dummy
+        STRIPE_CURRENCY: usd
+        SENDGRID_API_KEY: SG.dummy
+        SENDGRID_FROM_EMAIL: test@example.com
+        SENDGRID_FROM_NAME: Test
+        SENDGRID_REPLY_TO: test@example.com
+        CLOUDINARY_CLOUD_NAME: dummy
+        CLOUDINARY_API_KEY: dummy
+        CLOUDINARY_API_SECRET: dummy
+        CLOUDINARY_UPLOAD_FOLDER: test
+        NEXT_PUBLIC_WEBSOCKET_URL: ws://localhost:3001
+        SUPPORT_EMAIL: support@example.com
+  docker-image:
+    name: docker-image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    needs:
+    - lint-and-typecheck
+    - build
+    if: github.event_name == 'push' && success()
+    steps:
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
+    - name: Build and export Docker image
+      shell: bash
+      env:
+        DOCKERFILE: Dockerfile
+      run: |
+        set -euo pipefail
+        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        git ls-files --error-unmatch -- "$DOCKERFILE" >/dev/null
+        context="$(mktemp -d)"
+        trap 'rm -rf -- "$context"' EXIT
+        git archive HEAD | tar -xf - -C "$context"
+        test -f "$context/$DOCKERFILE" && test ! -L "$context/$DOCKERFILE"
+        image="gyrus-$GITHUB_REPOSITORY_ID:$GITHUB_SHA"
+        docker build --file "$context/$DOCKERFILE" --tag "$image" \
+          --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+          --label "org.opencontainers.image.revision=$GITHUB_SHA" "$context"
+        output="$RUNNER_TEMP/gyrus-image"
+        mkdir -p "$output"
+        cd "$output"
+        docker image save "$image" | gzip -n > docker-image.tar.gz
+        sha256sum docker-image.tar.gz > docker-image.tar.gz.sha256
+        read -r checksum _ < docker-image.tar.gz.sha256
+        image_id="$(docker image inspect --format='{{.Id}}' "$image")"
+        jq -n \
+          --arg imageRef "$image" --arg imageId "$image_id" --arg archiveSha256 "$checksum" \
+          --arg builtAt "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" '
+          {
+            repository: env.GITHUB_REPOSITORY,
+            repositoryId: env.GITHUB_REPOSITORY_ID,
+            branch: env.GITHUB_REF_NAME,
+            commitSha: env.GITHUB_SHA,
+            runId: env.GITHUB_RUN_ID,
+            runAttempt: (env.GITHUB_RUN_ATTEMPT | tonumber),
+            workflowRef: env.GITHUB_WORKFLOW_REF,
+            imageRef: $imageRef,
+            imageId: $imageId,
+            archiveFilename: "docker-image.tar.gz",
+            archiveSha256: $archiveSha256,
+            builtAt: $builtAt
+          }' > image-provenance.json
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: docker-image-archive
+        path: |
+          ${{ runner.temp }}/gyrus-image/docker-image.tar.gz
+          ${{ runner.temp }}/gyrus-image/docker-image.tar.gz.sha256
+          ${{ runner.temp }}/gyrus-image/image-provenance.json
+        if-no-files-found: error
+        compression-level: 0
