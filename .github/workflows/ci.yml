@@ -14,9 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - name: Checkout repository
-      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
     - name: Setup Node.js
-      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
       with:
         node-version: '22'
         cache: npm
@@ -34,9 +34,9 @@ jobs:
     needs: lint-and-typecheck
     steps:
     - name: Checkout repository
-      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
     - name: Setup Node.js
-      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
       with:
         node-version: '22'
         cache: npm
@@ -79,6 +79,7 @@ jobs:
       shell: bash
       env:
         DOCKERFILE: Dockerfile
+        NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY }}
       run: |
         set -euo pipefail
         test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -88,9 +89,30 @@ jobs:
         git archive HEAD | tar -xf - -C "$context"
         test -f "$context/$DOCKERFILE" && test ! -L "$context/$DOCKERFILE"
         image="gyrus-$GITHUB_REPOSITORY_ID:$GITHUB_SHA"
-        docker build --file "$context/$DOCKERFILE" --tag "$image" \
+        docker build --build-arg NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY --file "$context/$DOCKERFILE" --tag "$image" \
           --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
           --label "org.opencontainers.image.revision=$GITHUB_SHA" "$context"
+        network="smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        cleanup() {
+          docker rm -f smoke-ws smoke-app smoke-db >/dev/null 2>&1 || true
+          docker network rm "$network" >/dev/null 2>&1 || true
+          rm -rf -- "$context"
+        }
+        trap cleanup EXIT
+        docker network create "$network"
+        docker run -d --name smoke-db --network "$network" mongo:8.0
+        docker run -d --name smoke-app --network "$network" \
+          -e MONGODB_URI=mongodb://smoke-db:27017/smoke -e JWT_SECRET="$(openssl rand -hex 32)" "$image"
+        docker run -d --name smoke-ws --network container:smoke-app "$image" node websocket/server.js
+        for url in http://127.0.0.1:3000/api/health/db http://127.0.0.1:3002/health; do
+          for attempt in {1..30}; do
+            if docker exec smoke-app node -e 'fetch(process.argv[1],{redirect:"manual",signal:AbortSignal.timeout(3000)}).then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))' "$url"; then
+              break
+            fi
+            if [ "$attempt" = 30 ]; then echo "Runtime smoke check failed: $url"; exit 1; fi
+            sleep 2
+          done
+        done
         output="$RUNNER_TEMP/gyrus-image"
         mkdir -p "$output"
         cd "$output"
@@ -124,3 +146,54 @@ jobs:
           ${{ runner.temp }}/gyrus-image/image-provenance.json
         if-no-files-found: error
         compression-level: 0
+  gyrus-runtime-smoke:
+    name: Runtime smoke
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    needs:
+    - lint-and-typecheck
+    - build
+    if: github.event_name == 'pull_request' && success()
+    steps:
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      with:
+        persist-credentials: false
+    - name: Build and check production services
+      shell: bash
+      env:
+        DOCKERFILE: Dockerfile
+        NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY }}
+      run: |
+        set -euo pipefail
+        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        git ls-files --error-unmatch -- "$DOCKERFILE" >/dev/null
+        context="$(mktemp -d)"
+        trap 'rm -rf -- "$context"' EXIT
+        git archive HEAD | tar -xf - -C "$context"
+        test -f "$context/$DOCKERFILE" && test ! -L "$context/$DOCKERFILE"
+        image="gyrus-$GITHUB_REPOSITORY_ID:$GITHUB_SHA"
+        docker build --build-arg NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY --file "$context/$DOCKERFILE" --tag "$image" \
+          --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+          --label "org.opencontainers.image.revision=$GITHUB_SHA" "$context"
+        network="smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        cleanup() {
+          docker rm -f smoke-ws smoke-app smoke-db >/dev/null 2>&1 || true
+          docker network rm "$network" >/dev/null 2>&1 || true
+          rm -rf -- "$context"
+        }
+        trap cleanup EXIT
+        docker network create "$network"
+        docker run -d --name smoke-db --network "$network" mongo:8.0
+        docker run -d --name smoke-app --network "$network" \
+          -e MONGODB_URI=mongodb://smoke-db:27017/smoke -e JWT_SECRET="$(openssl rand -hex 32)" "$image"
+        docker run -d --name smoke-ws --network container:smoke-app "$image" node websocket/server.js
+        for url in http://127.0.0.1:3000/api/health/db http://127.0.0.1:3002/health; do
+          for attempt in {1..30}; do
+            if docker exec smoke-app node -e 'fetch(process.argv[1],{redirect:"manual",signal:AbortSignal.timeout(3000)}).then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))' "$url"; then
+              break
+            fi
+            if [ "$attempt" = 30 ]; then echo "Runtime smoke check failed: $url"; exit 1; fi
+            sleep 2
+          done
+        done
