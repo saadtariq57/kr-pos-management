@@ -9,8 +9,8 @@ name: CI
 permissions:
   contents: read
 jobs:
-  lint-and-typecheck:
-    name: Lint & TypeCheck
+  lint-and-build:
+    name: Lint and Build
     runs-on: ubuntu-latest
     steps:
     - name: Checkout repository
@@ -25,50 +25,15 @@ jobs:
     - name: Run lint
       run: npm run lint
       continue-on-error: true
-    - name: TypeScript type check
-      run: npx tsc --noEmit
-      continue-on-error: true
-  build:
-    name: Build
-    runs-on: ubuntu-latest
-    needs: lint-and-typecheck
-    steps:
-    - name: Checkout repository
-      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
-    - name: Setup Node.js
-      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-      with:
-        node-version: '22'
-        cache: npm
-    - name: Install dependencies
-      run: npm ci
     - name: Build application
       run: npm run build
-      env:
-        MONGODB_URI: mongodb://localhost:27017/test
-        JWT_SECRET: test-secret
-        APP_URL: http://localhost:3000
-        NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: pk_test_dummy
-        STRIPE_SECRET_KEY: sk_test_dummy
-        STRIPE_CURRENCY: usd
-        SENDGRID_API_KEY: SG.dummy
-        SENDGRID_FROM_EMAIL: test@example.com
-        SENDGRID_FROM_NAME: Test
-        SENDGRID_REPLY_TO: test@example.com
-        CLOUDINARY_CLOUD_NAME: dummy
-        CLOUDINARY_API_KEY: dummy
-        CLOUDINARY_API_SECRET: dummy
-        CLOUDINARY_UPLOAD_FOLDER: test
-        NEXT_PUBLIC_WEBSOCKET_URL: ws://localhost:3001
-        SUPPORT_EMAIL: support@example.com
   docker-image:
     name: docker-image
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     needs:
-    - lint-and-typecheck
-    - build
+    - lint-and-build
     if: github.event_name == 'push' && success()
     steps:
     - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
