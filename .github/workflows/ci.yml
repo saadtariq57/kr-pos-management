@@ -9,7 +9,8 @@ name: CI
 permissions:
   contents: read
 jobs:
-  ci:
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
     steps:
     - name: Checkout repository
@@ -21,10 +22,24 @@ jobs:
         cache: npm
     - name: Install dependencies
       run: npm install
-    - name: Lint
+    - name: Run lint
       run: npm run lint
       continue-on-error: true
-    - name: Build
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+    - name: Setup Node.js
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: '22'
+        cache: npm
+    - name: Install dependencies
+      run: npm install
+    - name: Run build
       run: npm run build
   docker-image:
     name: docker-image
@@ -32,7 +47,8 @@ jobs:
     permissions:
       contents: read
     needs:
-    - ci
+    - lint
+    - build
     if: github.event_name == 'push' && success()
     steps:
     - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
